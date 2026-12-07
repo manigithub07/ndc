@@ -1,0 +1,371 @@
+# ==============================================
+# OPENVPN LAB 1 & LAB 2 - CENTOS 9
+# ==============================================
+
+# CHANGE ACCORDING TO EXAM NETWORK:
+# VPN Server External IP : 10.55.182.121
+# VPN Server Internal IP : 192.168.170.5
+# VPN Client IP          : 10.55.182.84
+# Internal Server IP     : 192.168.170.10
+# Internal LAN           : 192.168.170.0/24
+# Username               : mani
+# Interfaces             : ens160, ens224
+# Gateway and DNS: Automatic through DHCP on external NICs.
+# No default gateway required on internal NIC.
+# External adapters: Bridged (or NAT if instructed).
+# Internal adapters: Same separate virtual network.
+# Run step by step on the indicated VM, not as a script.
+# Use fresh PKI only; back up existing certificates before resetting.
+# In vim: i to insert, Esc then :wq to save.
+
+# ==============================================
+# LAB 1 - CERTIFICATE BASED AUTHENTICATION
+# ==============================================
+
+# ---- ALL THREE MACHINES ----
+sudo yum update -y
+sudo timedatectl set-timezone Asia/Kolkata
+
+# Check IP, gateway and DNS
+ip a
+ip route
+cat /etc/resolv.conf
+
+# Check connectivity (change IPs for exam network)
+# Client:
+ping -c 4 10.55.182.121
+# VPN Server:
+ping -c 4 192.168.170.10
+# Internal Server:
+ping -c 4 192.168.170.5
+
+# ==============================================
+# 1. INTERNAL SERVER
+# ==============================================
+mkdir -p ~/vpn-test
+cd ~/vpn-test
+echo 'if you are able to view this on client.....VPN is working!!!!' > index.html
+python3 -m http.server 8000
+
+# Keep running. Open another terminal.
+sudo systemctl enable --now firewalld
+sudo firewall-cmd --permanent --add-port=8000/tcp
+sudo firewall-cmd --permanent --add-service=ssh
+sudo firewall-cmd --reload
+sudo systemctl enable --now sshd
+
+# Verify
+sudo firewall-cmd --list-all
+curl http://192.168.170.10:8000
+
+# ==============================================
+# 2. VPN SERVER
+# ==============================================
+
+# Disable SELinux as required by lab (isolated lab only)
+sudo vim /etc/selinux/config
+# Change: SELINUX=disabled
+sudo setenforce 0
+getenforce
+# Skip setenforce if already disabled.
+
+# Enable IP forwarding
+echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward
+sudo vim /etc/sysctl.conf
+# Add: net.ipv4.ip_forward = 1
+sudo sysctl -p
+sysctl net.ipv4.ip_forward
+
+# Install packages
+sudo dnf install epel-release -y
+sudo dnf install openvpn wget tar -y
+
+# Download EasyRSA
+cd /etc/openvpn
+sudo wget https://github.com/OpenVPN/easy-rsa/releases/download/v3.0.6/EasyRSA-unix-v3.0.6.tgz
+sudo tar xvzf EasyRSA-unix-v3.0.6.tgz
+sudo mv EasyRSA-v3.0.6 easy-rsa
+cd easy-rsa
+sudo vim vars
+
+# Paste inside vars:
+
+set_var EASYRSA "$PWD"
+set_var EASYRSA_PKI "$EASYRSA/pki"
+set_var EASYRSA_DN "cn_only"
+set_var EASYRSA_REQ_COUNTRY "IN"
+set_var EASYRSA_REQ_PROVINCE "Maharashtra"
+set_var EASYRSA_REQ_CITY "Pune"
+set_var EASYRSA_REQ_ORG "Demo Labs"
+set_var EASYRSA_REQ_EMAIL ""
+set_var EASYRSA_REQ_OU "Demo Labs CA"
+set_var EASYRSA_KEY_SIZE 2048
+set_var EASYRSA_ALGO rsa
+set_var EASYRSA_CA_EXPIRE 7500
+set_var EASYRSA_CERT_EXPIRE 365
+set_var EASYRSA_NS_SUPPORT "no"
+set_var EASYRSA_NS_COMMENT "Demo Labs"
+set_var EASYRSA_EXT_DIR "$EASYRSA/x509-types"
+set_var EASYRSA_SSL_CONF "$EASYRSA/openssl-easyrsa.cnf"
+set_var EASYRSA_DIGEST "sha256"
+
+# Save and exit.
+
+# Generate CA
+sudo ./easyrsa init-pki
+sudo ./easyrsa build-ca
+# Enter CA password, Common Name: demo-ca
+
+# Generate server certificate
+sudo ./easyrsa gen-req openvpnserver nopass
+sudo ./easyrsa sign-req server openvpnserver
+sudo ./easyrsa gen-dh
+# Enter yes and CA password when prompted.
+
+# Copy server certificates
+sudo cp pki/ca.crt /etc/openvpn/server/
+sudo cp pki/dh.pem /etc/openvpn/server/
+sudo cp pki/private/openvpnserver.key /etc/openvpn/server/
+sudo cp pki/issued/openvpnserver.crt /etc/openvpn/server/
+
+# Generate client certificate
+sudo ./easyrsa gen-req client1 nopass
+sudo ./easyrsa sign-req client client1
+
+# Copy client certificates
+sudo cp pki/ca.crt /etc/openvpn/client/
+sudo cp pki/issued/client1.crt /etc/openvpn/client/
+sudo cp pki/private/client1.key /etc/openvpn/client/
+
+# Verify certificates
+sudo ls -l /etc/openvpn/server/
+sudo ls -l /etc/openvpn/client/
+
+# Create server configuration
+sudo vim /etc/openvpn/server/server.conf
+
+# Paste inside server.conf:
+
+port 1194
+proto udp
+dev tun
+ca /etc/openvpn/server/ca.crt
+cert /etc/openvpn/server/openvpnserver.crt
+key /etc/openvpn/server/openvpnserver.key
+dh /etc/openvpn/server/dh.pem
+server 10.8.0.0 255.255.255.0
+push "route 192.168.170.0 255.255.255.0"
+duplicate-cn
+data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC
+tls-version-min 1.2
+auth SHA512
+auth-nocache
+keepalive 20 60
+persist-key
+persist-tun
+user nobody
+group nobody
+log-append /var/log/openvpn.log
+verb 3
+
+# CHANGE: push route according to internal LAN.
+# Save and exit.
+
+# Start OpenVPN
+sudo systemctl enable --now openvpn-server@server
+
+# Verify
+sudo systemctl status openvpn-server@server --no-pager
+ip a
+
+# Configure firewall
+# Assumes ens160 and ens224 are in public zone.
+sudo systemctl enable --now firewalld
+sudo firewall-cmd --permanent --zone=public --add-service=openvpn
+sudo firewall-cmd --permanent --zone=trusted --add-service=openvpn
+sudo firewall-cmd --permanent --zone=trusted --change-interface=tun0
+sudo firewall-cmd --permanent --zone=public --add-masquerade
+sudo firewall-cmd --reload
+
+# Verify
+sudo firewall-cmd --get-active-zones
+sudo firewall-cmd --list-all
+sudo firewall-cmd --zone=trusted --list-all
+curl http://192.168.170.10:8000
+
+# Create client configuration
+sudo vim /etc/openvpn/client/client1.ovpn
+
+# Paste inside client1.ovpn:
+
+client
+dev tun
+proto udp
+remote 10.55.182.121 1194
+ca ca.crt
+cert client1.crt
+key client1.key
+remote-cert-tls server
+data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC
+auth SHA512
+auth-nocache
+tls-version-min 1.2
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+verb 3
+
+# CHANGE: remote IP = VPN Server external IP.
+# Save and exit.
+
+# ==============================================
+# 3. VPN CLIENT
+# ==============================================
+
+sudo dnf install epel-release -y
+sudo dnf install openvpn -y
+sudo systemctl enable --now sshd
+sudo systemctl enable --now firewalld
+sudo firewall-cmd --permanent --add-service=ssh
+sudo firewall-cmd --reload
+
+sudo vim /etc/selinux/config
+# Change: SELINUX=disabled
+sudo setenforce 0
+# Skip if already disabled.
+
+# ---- SWITCH TO VPN SERVER ----
+sudo scp /etc/openvpn/client/*.* mani@10.55.182.84:/home/mani/
+# CHANGE: Client IP, username and home directory.
+
+# ---- SWITCH BACK TO VPN CLIENT ----
+sudo cp ~/ca.crt /etc/openvpn/client/
+sudo cp ~/client1.crt /etc/openvpn/client/
+sudo cp ~/client1.key /etc/openvpn/client/
+sudo cp ~/client1.ovpn /etc/openvpn/client/
+sudo chmod 600 /etc/openvpn/client/client1.key
+
+# Verify
+sudo ls -l /etc/openvpn/client/
+rm -f ~/client1.key
+
+# Before VPN connection: should fail
+ping -c 4 192.168.170.10
+curl --connect-timeout 5 http://192.168.170.10:8000
+
+# Connect VPN
+sudo -i
+cd /etc/openvpn/client
+openvpn --config client1.ovpn
+# Expected: Initialization Sequence Completed
+
+# ---- OPEN ANOTHER TERMINAL ----
+# Verify VPN connection
+ip a
+ip route
+ip route get 192.168.170.10
+ping -c 4 10.8.0.1
+ping -c 4 192.168.170.10
+curl http://192.168.170.10:8000
+ssh mani@192.168.170.10
+# Expected: All tests successful.
+# CHANGE: Internal Server IP and SSH username.
+
+# Exit SSH session
+exit
+
+# Disconnect VPN: Press Ctrl+C in VPN terminal.
+# Verify disconnection
+ip a
+ping -c 4 192.168.170.10
+curl --connect-timeout 5 http://192.168.170.10:8000
+# Expected: tun0 disappears, ping and curl fail.
+
+# ========== LAB 1 COMPLETED ==========
+
+# ==============================================
+# LAB 2 - USERNAME/PASSWORD AUTHENTICATION
+# ==============================================
+# Continue from Lab 1.
+# No changes required on Internal Server.
+
+# ---- VPN SERVER ----
+sudo yum install openvpn-devel -y
+
+# Verify PAM plugin
+sudo ls -l /usr/lib64/openvpn/plugins/openvpn-plugin-auth-pam.so
+
+# Backup Lab 1
+sudo cp /etc/openvpn/server/server.conf /etc/openvpn/server/server.conf.lab1
+sudo vim /etc/openvpn/server/server.conf
+
+# ADD ONLY these three lines:
+
+verify-client-cert none
+plugin /usr/lib64/openvpn/plugins/openvpn-plugin-auth-pam.so login
+username-as-common-name
+
+# Keep remaining configuration unchanged.
+# Save and exit.
+# Password-only authentication is for this lab, not production.
+
+# Create VPN user
+sudo useradd vpnuser
+sudo passwd vpnuser
+
+# Restart OpenVPN
+sudo systemctl restart openvpn-server@server
+
+# Verify
+id vpnuser
+sudo systemctl status openvpn-server@server --no-pager
+
+# ---- VPN CLIENT ----
+# Disconnect existing VPN first.
+sudo cp /etc/openvpn/client/client1.ovpn /etc/openvpn/client/client1.ovpn.lab1
+sudo vim /etc/openvpn/client/client1.ovpn
+
+# ADD ONLY this line below remote:
+
+auth-user-pass
+
+# Keep remaining configuration unchanged.
+# Save and exit.
+
+# Connect VPN
+sudo -i
+cd /etc/openvpn/client
+openvpn --config client1.ovpn
+# Username: vpnuser
+# Password: Password created on VPN Server.
+# Expected: Initialization Sequence Completed
+
+# Open another terminal and verify
+ip a
+ip route
+ping -c 4 10.8.0.1
+ping -c 4 192.168.170.10
+curl http://192.168.170.10:8000
+ssh mani@192.168.170.10
+
+# Disconnect VPN using Ctrl+C.
+# Connect again and enter incorrect password.
+# Expected: AUTH_FAILED.
+
+# ========== LAB 2 COMPLETED ==========
+
+# ==============================================
+# TROUBLESHOOTING (ONLY IF ERROR OCCURS)
+# ==============================================
+sudo systemctl status openvpn-server@server
+sudo tail -n 50 /var/log/openvpn.log
+sudo ss -ulnp | grep 1194
+sudo firewall-cmd --list-all
+sysctl net.ipv4.ip_forward
+ip a
+ip route
+
+# ==============================================
+# END
+# ==============================================
