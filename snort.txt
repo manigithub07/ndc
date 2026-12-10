@@ -1,0 +1,110 @@
+EXPERIMENT 2 - SNORT IDS & IPS (pfSense)
+=======================================
+
+1. VM CONFIGURATION
+-------------------
+pfSense : Adapter 1 - VMnet8 (NAT)
+          Adapter 2 - VMnet5 (Host-only)
+CentOS  : VMnet5
+Kali    : VMnet8
+
+Disable VMware DHCP on VMnet5.
+
+2. PFSENSE CONFIGURATION
+------------------------
+WAN (em0): DHCP
+LAN (em1): 192.168.170.2/24
+LAN DHCP : Enabled
+
+GUI: https://192.168.170.2
+
+3. CENTOS CONFIGURATION
+-----------------------
+sudo nmtui
+
+IP      : 192.168.170.10/24
+Gateway : 192.168.170.2
+DNS     : 192.168.170.2
+
+# Verification
+ip -br a
+ping -c 4 192.168.170.2
+ping -c 4 8.8.8.8
+
+4. INSTALL SNORT
+----------------
+System -> Package Manager -> Available Packages
+Search Snort -> Install
+
+Services -> Snort -> Global Settings
+Enable Community Rules and Emerging Threats Rules.
+Save -> Updates -> Update Rules.
+
+5. SNORT IDS
+------------
+Snort Interfaces -> Add LAN
+Block Offenders: Disabled
+Save.
+
+LAN Rules -> custom.rules
+
+alert icmp any any -> any any (msg:"Snort test rule"; sid:1000001; rev:1;)
+
+Save and start Snort.
+
+# Test from CentOS
+ping -c 4 8.8.8.8
+
+# Verify
+Services -> Snort -> Alerts
+
+6. SNORT IPS (LEGACY MODE)
+-------------------------
+Snort Interfaces -> Edit LAN
+
+Block Offenders: Enabled
+IPS Mode: Legacy
+Kill States: Enabled
+Which IP to Block: DST
+
+LAN Rules -> custom.rules
+Replace previous rule with:
+
+alert icmp 192.168.170.10 any -> 8.8.8.8 any (msg:"ICMP Blocked"; itype:8; sid:1000001; rev:2;)
+
+Save and restart Snort.
+
+# Test from CentOS
+ping -c 5 8.8.8.8
+
+# Verify
+Snort -> Alerts
+Snort -> Blocked
+Expected: 8.8.8.8 blocked.
+
+7. CUSTOM RULES
+---------------
+# Disable blocking and clear blocked IPs first.
+
+# Nmap detection
+alert tcp any any -> $HOME_NET any (msg:"Nmap Scan"; flags:S; detection_filter:track by_src, count 20, seconds 5; sid:1000002; rev:1;)
+
+# Large ICMP detection
+alert icmp any any -> $HOME_NET any (msg:"Large ICMP Packet"; dsize:>128; sid:1000003; rev:1;)
+
+# Test
+ping -c 4 -s 256 8.8.8.8
+
+# Verify: Snort -> Alerts
+
+8. TROUBLESHOOTING
+------------------
+# If pfSense GUI is inaccessible:
+# Console -> Option 8 (Shell)
+killall snort
+
+# Use Legacy mode to avoid Inline Netmap errors.
+
+# CHANGES DURING LAB EXAM:
+# Change VMnet, IP, subnet, gateway, DNS,
+# interface names and custom rule IPs if required.
